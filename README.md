@@ -15,7 +15,7 @@ iPhone과 Mac 사이에서 되던 "폰에서 복사하고 Mac에서 붙여넣기
 |---|---|
 | Mac | Apple Silicon, macOS 14 이상 |
 | 폰 | Android 13 이상 (Galaxy Z Fold 7, One UI 8.5에서 확인) |
-| 네트워크 | 같은 Wi-Fi, 또는 양쪽에 [Tailscale](https://tailscale.com) |
+| 네트워크 | 같은 Wi-Fi, 모바일 핫스팟·USB 테더링, 또는 양쪽에 [Tailscale](https://tailscale.com) |
 | 복사 자동 감지 | 폰에 [Shizuku](https://shizuku.rikka.app) 설치 (없으면 수동 전송만 가능) |
 
 ## 설치
@@ -85,7 +85,7 @@ Android는 백그라운드 앱이 클립보드를 읽지 못하게 막습니다.
 
 ## 연결과 보안
 
-- 폰이 Mac으로 접속합니다. 같은 Wi-Fi에서는 Bonjour로 Mac을 찾고, 밖에서는 Tailscale 주소로 접속합니다.
+- 폰이 Mac으로 접속합니다. 같은 Wi-Fi나 테더링(모바일 핫스팟·USB 테더링)에서는 Bonjour(mDNS)로 Mac을 찾고, 다른 네트워크에서는 Tailscale 주소로 접속합니다.
 - 페어링할 때 QR 코드로 32바이트 키를 나눠 가집니다. 접속마다 X25519 키 교환을 하고, 이후 모든 내용은 AES-256-GCM으로 암호화합니다. 키가 없는 쪽은 내용을 읽을 수도, 끼어들 수도 없습니다.
 - 접속 과정의 암호화되지 않은 부분에는 기기 이름이나 식별자가 실리지 않습니다. 다만 Mac은 같은 Wi-Fi 안에서 자기 컴퓨터 이름으로 Clipway 서비스를 알립니다.
 - Mac은 사설망, Tailscale, 같은 서브넷에서 온 접속만 받습니다. 인증 전에는 작은 메시지만 받고, 한 주소가 동시에 열 수 있는 접속 수를 제한합니다.

@@ -35,6 +35,12 @@ class BridgeService : Service() {
         }
     }
 
+    private val tetherReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            bridge.onTetherChanged()
+        }
+    }
+
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
             // The first callback only reports the network that is already in use.
@@ -59,6 +65,11 @@ class BridgeService : Service() {
             addAction(Intent.ACTION_USER_PRESENT)
         }
         ContextCompat.registerReceiver(this, screenReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+        val tetherFilter = IntentFilter().apply {
+            addAction(ACTION_TETHER_STATE_CHANGED)
+            addAction(ACTION_WIFI_AP_STATE_CHANGED)
+        }
+        ContextCompat.registerReceiver(this, tetherReceiver, tetherFilter, ContextCompat.RECEIVER_NOT_EXPORTED)
         getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(networkCallback)
 
         bridge.watcher.start()
@@ -85,6 +96,7 @@ class BridgeService : Service() {
     override fun onDestroy() {
         statusJob?.cancel()
         unregisterReceiver(screenReceiver)
+        unregisterReceiver(tetherReceiver)
         getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(networkCallback)
         bridge.setInteractive(false)
         super.onDestroy()
@@ -108,6 +120,8 @@ class BridgeService : Service() {
     companion object {
         private const val CHANNEL = "status"
         private const val NOTIFICATION_ID = 1
+        private const val ACTION_TETHER_STATE_CHANGED = "android.net.conn.TETHER_STATE_CHANGED"
+        private const val ACTION_WIFI_AP_STATE_CHANGED = "android.net.wifi.WIFI_AP_STATE_CHANGED"
 
         fun start(context: Context) {
             context.startForegroundService(Intent(context, BridgeService::class.java))

@@ -182,8 +182,15 @@ class Bridge(private val context: Context) {
 
     /** The default network changed, so sockets bound to the old one are dead. */
     fun reconnectAll() {
+        locator.invalidateProbe()
         links.values.forEach(Link::close)
         if (interactive) kick()
+    }
+
+    /** A hotspot or USB/Bluetooth tethering interface changed; probe without dropping live links. */
+    fun onTetherChanged() {
+        locator.invalidateProbe()
+        if (interactive && links.values.any { it.connection == null }) kick()
     }
 
     // endregion
@@ -481,7 +488,8 @@ class Bridge(private val context: Context) {
                 // anything that merely announces itself on the Wi-Fi could otherwise take the
                 // Mac's place. Bonjour is used only when the code carries no usable address.
                 // One address at a time, so the key is spent on exactly one handshake.
-                val targets = mac.hosts.ifEmpty { locator.hosts() }.filterNot(::isOwnAddress)
+                val targets = mac.hosts.ifEmpty { (locator.hosts() + locator.probe()).distinct() }
+                    .filterNot(::isOwnAddress)
                 for (host in targets) {
                     val opened = runCatching {
                         MacConnection.open(host, mac.port, mac.psk, store.phoneId, phoneName, ts)
@@ -493,18 +501,29 @@ class Bridge(private val context: Context) {
                 return null
             }
             // Otherwise race every known address; the first completed handshake wins.
+            // If no known address answers quickly (for example over mobile hotspot or USB
+            // tethering where NsdManager does not browse), probe local interfaces via mDNS.
             val hosts = (listOfNotNull(mac.lastHost) + mac.hosts + locator.hosts()).distinct().filterNot(::isOwnAddress)
+            val tried = ConcurrentHashMap.newKeySet<String>()
             val winner = CompletableDeferred<Pair<String, MacConnection>?>()
-            val attempts = hosts.map { host ->
-                scope.launch {
-                    val opened = runCatching {
-                        MacConnection.open(host, mac.port, mac.psk, store.phoneId, phoneName, ts)
-                    }.getOrNull() ?: return@launch
-                    if (!winner.complete(host to opened)) opened.close()
-                }
+            fun dial(host: String) = scope.launch {
+                if (!tried.add(host)) return@launch
+                val opened = runCatching {
+                    MacConnection.open(host, mac.port, mac.psk, store.phoneId, phoneName, ts)
+                }.getOrNull() ?: return@launch
+                if (!winner.complete(host to opened)) opened.close()
+            }
+            val attempts = hosts.map(::dial)
+            val probeJob = scope.launch {
+                if (hosts.isNotEmpty()) delay(PROBE_GRACE_MS)
+                if (winner.isCompleted) return@launch
+                val probed = locator.probe().filterNot(::isOwnAddress)
+                if (winner.isCompleted) return@launch
+                probed.map(::dial).joinAll()
             }
             scope.launch {
                 attempts.joinAll()
+                probeJob.join()
                 winner.complete(null)
             }
             // Not cancellable: an abandoned attempt would leave an open connection nobody reads.
@@ -609,6 +628,7 @@ class Bridge(private val context: Context) {
         const val PING_INTERVAL_MS = 10_000L
         const val IDLE_CLOSE_MS = 60_000L
         const val TEST_TIMEOUT_MS = 4_000L
+        const val PROBE_GRACE_MS = 150L
         val RETRY_DELAYS_MS = longArrayOf(2_000, 5_000, 15_000, 30_000, 60_000)
     }
 }
