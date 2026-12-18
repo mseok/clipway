@@ -17,6 +17,7 @@ import android.os.PowerManager
 import androidx.core.content.ContextCompat
 import dev.mseok.clipway.ui.MainActivity
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 
@@ -27,11 +28,26 @@ import kotlinx.coroutines.launch
 class BridgeService : Service() {
     private val bridge get() = (application as BridgeApp).bridge
     private var statusJob: Job? = null
+    private var monitorJob: Job? = null
+
+    private fun screenChanged(interactive: Boolean) {
+        bridge.setInteractive(interactive)
+        monitorJob?.cancel()
+        if (!interactive) return
+        bridge.watcher.refresh(renew = true)
+        monitorJob = bridge.scope.launch {
+            while (true) {
+                delay(15_000)
+                bridge.watcher.refresh()
+            }
+        }
+    }
+
     private var lastNetwork: Network? = null
 
     private val screenReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
-            bridge.setInteractive(intent.action != Intent.ACTION_SCREEN_OFF)
+            screenChanged(intent.action != Intent.ACTION_SCREEN_OFF)
         }
     }
 
@@ -74,7 +90,7 @@ class BridgeService : Service() {
 
         bridge.watcher.start()
         (application as BridgeApp).updater.start()
-        bridge.setInteractive(getSystemService(PowerManager::class.java).isInteractive)
+        screenChanged(getSystemService(PowerManager::class.java).isInteractive)
 
         statusJob = bridge.scope.launch {
             combine(bridge.macs, bridge.connected, bridge.watcher.state) { macs, connected, watcher ->
@@ -83,7 +99,7 @@ class BridgeService : Service() {
                     connected.isEmpty() -> "Mac 연결 대기 중"
                     else -> macs.filter { it.id in connected }.joinToString { it.name } + " 연결됨"
                 }
-                val detect = if (watcher == ClipboardWatcher.State.WATCHING) "자동 감지 켜짐" else "자동 감지 꺼짐 · 타일로 수동 전송"
+                val detect = if (watcher == WatcherMonitor.State.WATCHING) "자동 감지 켜짐" else "자동 감지 꺼짐 · 타일로 수동 전송"
                 "$link · $detect"
             }.collect { text ->
                 getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, buildNotification(text))
@@ -94,6 +110,7 @@ class BridgeService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int) = START_STICKY
 
     override fun onDestroy() {
+        monitorJob?.cancel()
         statusJob?.cancel()
         unregisterReceiver(screenReceiver)
         unregisterReceiver(tetherReceiver)

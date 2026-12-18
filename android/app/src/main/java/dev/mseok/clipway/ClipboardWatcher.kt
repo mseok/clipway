@@ -6,9 +6,13 @@ import android.content.ServiceConnection
 import android.content.pm.PackageManager
 import android.os.IBinder
 import android.os.ParcelFileDescriptor
+import android.os.SystemClock
+import dev.mseok.clipway.WatcherMonitor.State
 import dev.mseok.clipway.protocol.Wire
-import android.util.Log
-import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import rikka.shizuku.Shizuku
 
 /** App-side handle on the Shizuku clipboard watcher. */
@@ -17,9 +21,8 @@ class ClipboardWatcher(
     private val onCopy: (text: String, sensitive: Boolean) -> Unit,
     private val onImage: (mime: String, bytes: ByteArray, sensitive: Boolean) -> Unit,
 ) {
-    enum class State { NOT_RUNNING, NO_PERMISSION, STARTING, WATCHING, FAILED }
-
-    val state = MutableStateFlow(State.NOT_RUNNING)
+    private val worker = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
+    internal val state get() = monitor.state
 
     private val serviceArgs = Shizuku.UserServiceArgs(
         ComponentName(context.packageName, ClipboardWatcherService::class.java.name)
@@ -47,52 +50,47 @@ class ClipboardWatcher(
 
     private val connection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName, binder: IBinder?) {
-            val result = runCatching {
-                IClipboardWatcher.Stub.asInterface(checkNotNull(binder)).watch(callback)
+            worker.launch {
+                monitor.connected {
+                    IClipboardWatcher.Stub.asInterface(checkNotNull(binder)).watch(callback)
+                }
             }
-            result.onFailure { Log.w(TAG, "watcher start failed", it) }
-            state.value = if (result.isSuccess) State.WATCHING else State.FAILED
         }
 
         override fun onServiceDisconnected(name: ComponentName) {
-            state.value = State.NOT_RUNNING
+            worker.launch { monitor.disconnected() }
         }
     }
 
+    private val monitor: WatcherMonitor = WatcherMonitor(
+        now = SystemClock::elapsedRealtime,
+        access = {
+            when {
+                !Shizuku.pingBinder() -> State.NOT_RUNNING
+                Shizuku.checkSelfPermission() != PackageManager.PERMISSION_GRANTED -> State.NO_PERMISSION
+                else -> null
+            }
+        },
+        bind = { Shizuku.bindUserService(serviceArgs, connection) },
+        reset = { Shizuku.unbindUserService(serviceArgs, connection, true) },
+    )
+
     private var started = false
 
-    /** Registers for Shizuku lifecycle events; binds as soon as Shizuku is up and permitted. */
     @Synchronized
     fun start() {
         if (started) return
         started = true
         Shizuku.addBinderReceivedListenerSticky { refresh() }
-        Shizuku.addBinderDeadListener { state.value = State.NOT_RUNNING }
+        Shizuku.addBinderDeadListener { worker.launch { monitor.disconnected() } }
         Shizuku.addRequestPermissionResultListener { _, _ -> refresh() }
     }
 
-    @Synchronized
-    fun refresh() {
-        if (state.value == State.WATCHING || state.value == State.STARTING) return
-        when {
-            !Shizuku.pingBinder() -> state.value = State.NOT_RUNNING
-            Shizuku.checkSelfPermission() != PackageManager.PERMISSION_GRANTED ->
-                state.value = State.NO_PERMISSION
-            else -> {
-                state.value = State.STARTING
-                runCatching { Shizuku.bindUserService(serviceArgs, connection) }.onFailure {
-                    Log.w(TAG, "bind failed", it)
-                    state.value = State.FAILED
-                }
-            }
-        }
+    fun refresh(renew: Boolean = false) {
+        worker.launch { monitor.check(renew) }
     }
 
     fun requestPermission() {
         if (Shizuku.pingBinder()) Shizuku.requestPermission(1)
-    }
-
-    private companion object {
-        const val TAG = "Clipway"
     }
 }

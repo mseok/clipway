@@ -59,13 +59,16 @@ import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
 import dev.mseok.clipway.BridgeApp
 import dev.mseok.clipway.BridgeService
 import dev.mseok.clipway.BuildConfig
-import dev.mseok.clipway.ClipboardWatcher
 import dev.mseok.clipway.InstallState
 import dev.mseok.clipway.LinkTest
 import dev.mseok.clipway.PairingRequest
 import dev.mseok.clipway.ShizukuInstall
 import dev.mseok.clipway.Updater
 import dev.mseok.clipway.protocol.PairedMac
+import dev.mseok.clipway.WatcherMonitor
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -78,6 +81,11 @@ data class Permissions(val notifications: Boolean, val sms: Boolean, val battery
 
 /** What the phone already has of the things automatic copy detection needs. */
 data class ShizukuSetup(val installed: Boolean, val developerOptions: Boolean)
+
+private val activityTime = DateTimeFormatter.ofPattern("MM.dd HH:mm:ss")
+
+private fun activityLabel(time: Long?): String =
+    time?.let { activityTime.format(Instant.ofEpochMilli(it).atZone(ZoneId.systemDefault())) } ?: "기록 없음"
 
 class MainActivity : ComponentActivity() {
     private val bridge get() = (application as BridgeApp).bridge
@@ -226,6 +234,8 @@ class MainActivity : ComponentActivity() {
         val macs by bridge.macs.collectAsState()
         val connected by bridge.connected.collectAsState()
         val watcher by bridge.watcher.state.collectAsState()
+        val lastDetected by bridge.lastDetected.collectAsState()
+        val lastSent by bridge.lastSent.collectAsState()
         val granted by permissions.collectAsState()
         val clipboardEnabled by bridge.clipboardEnabled.collectAsState()
         val otpEnabled by bridge.otpEnabled.collectAsState()
@@ -261,7 +271,7 @@ class MainActivity : ComponentActivity() {
                             Text("응답이 없으면 Mac에서 Clipway가 실행 중인지, 같은 Wi-Fi이거나 Tailscale이 켜져 있는지 확인하세요.")
                         }
                         Text(
-                            if (watcher == ClipboardWatcher.State.WATCHING) "복사 자동 감지: 켜짐. 폰에서 복사하면 자동으로 전달됩니다."
+                            if (watcher == WatcherMonitor.State.WATCHING) "복사 자동 감지 켜짐"
                             else "복사 자동 감지: 꺼짐. 복사해도 자동으로 넘어가지 않으니 타일이나 공유 메뉴로 보내세요."
                         )
                     }
@@ -353,6 +363,12 @@ class MainActivity : ComponentActivity() {
             if (!granted.complete) PermissionSection(granted)
 
             Section("Mac") {
+                Text("마지막 복사 감지  ${activityLabel(lastDetected)}")
+                Text(
+                    "앱 실행 후 기록입니다. 전송 시각은 폰에서 보낸 때입니다.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
                 if (macs.isEmpty()) Text("Mac 메뉴바의 Clipway에서 '새 폰 페어링'을 눌러 QR을 띄운 뒤 스캔하세요.")
                 macs.forEach { mac ->
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -367,6 +383,7 @@ class MainActivity : ComponentActivity() {
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
+                            Text("마지막 전송  ${activityLabel(lastSent[mac.id])}", style = MaterialTheme.typography.bodySmall)
                         }
                         TextButton(onClick = { bridge.unpair(mac.id) }) { Text("해제") }
                     }
@@ -382,13 +399,13 @@ class MainActivity : ComponentActivity() {
 
             Section("복사 자동 감지") {
                 when (watcher) {
-                    ClipboardWatcher.State.WATCHING -> Text("켜짐. 폰에서 복사하면 바로 Mac으로 전달됩니다.")
-                    ClipboardWatcher.State.STARTING -> Text("시작하는 중")
-                    ClipboardWatcher.State.NO_PERMISSION -> {
+                    WatcherMonitor.State.WATCHING -> Text("켜짐")
+                    WatcherMonitor.State.STARTING -> Text("시작하는 중")
+                    WatcherMonitor.State.NO_PERMISSION -> {
                         Text("Shizuku 사용 권한이 필요합니다.")
                         Button(onClick = { bridge.watcher.requestPermission() }) { Text("Shizuku 권한 허용") }
                     }
-                    ClipboardWatcher.State.NOT_RUNNING -> if (!shizuku.installed) {
+                    WatcherMonitor.State.NOT_RUNNING -> if (!shizuku.installed) {
                         Text(
                             "폰에서 복사한 것을 자동으로 보내려면 Shizuku 앱이 필요합니다. " +
                                 "없어도 빠른 설정 타일이나 공유 메뉴로 보낼 수 있습니다."
@@ -425,7 +442,7 @@ class MainActivity : ComponentActivity() {
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
-                    ClipboardWatcher.State.FAILED -> {
+                    WatcherMonitor.State.FAILED -> {
                         Text("감시를 시작하지 못했습니다.")
                         OutlinedButton(onClick = { bridge.watcher.refresh() }) { Text("다시 시도") }
                     }

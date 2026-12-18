@@ -98,6 +98,9 @@ class Bridge(private val context: Context) {
     val store = PairingStore(context)
     val watcher = ClipboardWatcher(context, ::onLocalCopy, ::onLocalImage)
 
+    // Process-local diagnostics only. Never persist clipboard activity or contents.
+    val lastDetected = MutableStateFlow<Long?>(null)
+    val lastSent = MutableStateFlow<Map<String, Long>>(emptyMap())
     val macs = MutableStateFlow(store.macs())
     val connected = MutableStateFlow<Set<String>>(emptySet())
     val clipboardEnabled = MutableStateFlow(store.clipboardEnabled)
@@ -225,6 +228,7 @@ class Bridge(private val context: Context) {
                 clipboardImage = null
             }
             val now = System.currentTimeMillis()
+            if (!manual) lastDetected.value = now
             clipTs = now
             if (!manual && sensitive && skipSensitive.value) {
                 // Kept on the phone. The older copy must not be delivered later in its place.
@@ -238,7 +242,7 @@ class Bridge(private val context: Context) {
     private suspend fun sendToAll(clip: Clip): Boolean = withContext(Dispatchers.IO) {
         val delivered = links.values.map { link ->
             async {
-                runCatching { link.ensureConnected()?.sendClip(clip) != null }.getOrDefault(false)
+                link.send(clip)
             }
         }.awaitAll().count { it }
         val what = clip.image?.let { "image ${it.bytes.size} bytes" } ?: "${clip.text.length} chars"
@@ -257,6 +261,7 @@ class Bridge(private val context: Context) {
             clipboardImage = digest
             clipboardText = null
             val now = System.currentTimeMillis()
+            lastDetected.value = now
             clipTs = now
             if (sensitive && skipSensitive.value) {
                 localClip = null
@@ -370,6 +375,7 @@ class Bridge(private val context: Context) {
 
     fun unpair(macId: String) {
         links.remove(macId)?.retire()
+        lastSent.update { it - macId }
         persist()
     }
 
@@ -420,6 +426,16 @@ class Bridge(private val context: Context) {
         private val outbox = AtomicReference<Clip?>(null)
         private val draining = AtomicBoolean(false)
 
+        suspend fun send(clip: Clip): Boolean = runCatching {
+            val opened = ensureConnected() ?: return false
+            if (opened.sendClip(clip)) {
+                val time = System.currentTimeMillis()
+                lastSent.update { if (retired) it else it + (mac.id to time) }
+            }
+            // Reconnect may already have sent this clip from the queue.
+            true
+        }.getOrDefault(false)
+
         /**
          * Queues a copy for this Mac. Only the newest waiting copy is kept, so a burst of
          * large pictures on a slow link cannot pile up in memory.
@@ -431,7 +447,7 @@ class Bridge(private val context: Context) {
                 try {
                     while (true) {
                         val next = outbox.getAndSet(null) ?: break
-                        val sent = runCatching { ensureConnected()?.sendClip(next) != null }.getOrDefault(false)
+                        val sent = send(next)
                         val what = next.image?.let { "image ${it.bytes.size} bytes" } ?: "${next.text.length} chars"
                         Log.i(TAG, "local copy: $what -> ${mac.name}: ${if (sent) "sent" else "not sent"}")
                     }

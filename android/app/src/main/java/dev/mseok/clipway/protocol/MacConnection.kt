@@ -123,8 +123,8 @@ class MacConnection private constructor(
     }
 
     /** Sends a clip once; repeated calls with the same or an older clip are ignored. */
-    fun sendClip(clip: Clip) = synchronized(clipOrder) {
-        if (clip.ts <= lastSentClipTs) return@synchronized
+    fun sendClip(clip: Clip): Boolean = synchronized(clipOrder) {
+        if (clip.ts <= lastSentClipTs) return@synchronized false
         val image = clip.image
         if (image == null) {
             send(
@@ -149,6 +149,7 @@ class MacConnection private constructor(
             }
         }
         lastSentClipTs = clip.ts
+        true
     }
 
     @Synchronized
